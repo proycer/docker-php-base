@@ -48,10 +48,14 @@ ENV CHROME_BIN=/usr/bin/chromium-browser
 ENV CHROMEDRIVER_PATH=/usr/bin/chromedriver
 ENV PANTHER_NO_SANDBOX=1
 ENV PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox"
+ENV XDG_CONFIG_HOME=/tmp/.chromium
+ENV XDG_CACHE_HOME=/tmp/.chromium
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 RUN apk add --no-cache git linux-headers chromium chromium-chromedriver make
+
+RUN mkdir -p /tmp/.chromium && chown -R user:user-group /tmp/.chromium
 
 RUN install-php-extensions xdebug
 
