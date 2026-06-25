@@ -1,13 +1,10 @@
 # ============================================
-# Stage: base - Essentials
+# Stage: base - Essentials (Debian Trixie / glibc)
 # ============================================
-FROM dunglas/frankenphp:php8.5-alpine AS base
+FROM dunglas/frankenphp:php8.5-trixie AS base
 
 WORKDIR /var/www/html
 
-ENV APCU_VERSION="5.1.24"
-
-# install-php-extensions (included in dunglas/frankenphp) simplifies extension installation
 RUN install-php-extensions \
     bcmath \
     intl \
@@ -17,34 +14,31 @@ RUN install-php-extensions \
     apcu \
     ;
 
-RUN apk add --no-cache \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     acl \
-    fcgi \
     file \
     gettext \
-    gnu-libiconv \
     openssl \
-    su-exec \
-    ;
-
-ENV LD_PRELOAD="/usr/lib/preloadable_libiconv.so"
+    gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/sbin/gosu /usr/local/bin/su-exec
 
 RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
-RUN addgroup -g 1000 user-group && \
-    adduser -u 1000 -G user-group -h /home/user -D user
+RUN groupadd -g 1000 user-group \
+    && useradd -u 1000 -g user-group -m -d /home/user -s /bin/bash user
+
+# FrankenPHP/Caddy: bind :80 as non-root + writable state dirs
+RUN setcap 'cap_net_bind_service=+ep' /usr/local/bin/frankenphp \
+    && mkdir -p /data/caddy /config/caddy \
+    && chown -R user:user-group /data /config
 
 # ============================================
 # Stage: dev - Development and CI tools
 # ============================================
 FROM base AS dev
 
-ENV XDEBUG_VERSION="3.4.1" 
-# Xdebug 3.4.x supports PHP 8.4+, assuming support for 8.5 or using closest compatible.
-# Actually, for 8.5 we might need to rely on what's available or install via pecl if install-php-extensions handles it.
-# install-php-extensions handles xdebug installation compatible with the PHP version usually.
-
-ENV CHROME_BIN=/usr/bin/chromium-browser
+ENV CHROME_BIN=/usr/bin/chromium
 ENV CHROMEDRIVER_PATH=/usr/bin/chromedriver
 ENV PANTHER_NO_SANDBOX=1
 ENV PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox"
@@ -53,7 +47,12 @@ ENV XDG_CACHE_HOME=/tmp/.chromium
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
-RUN apk add --no-cache git linux-headers chromium chromium-chromedriver make
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    make \
+    chromium \
+    chromium-driver \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /tmp/.chromium && chown -R user:user-group /tmp/.chromium
 
