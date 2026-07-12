@@ -28,6 +28,9 @@ jobs:
                     username: ${{ github.actor }}
                     password: ${{ secrets.GITHUB_TOKEN }}
 
+            -   name: Set up QEMU
+                uses: docker/setup-qemu-action@v4
+
             -   name: Set up Docker Buildx
                 uses: docker/setup-buildx-action@v3
 
@@ -37,6 +40,7 @@ jobs:
                     context: .
                     file: Dockerfile.base
                     target: base
+                    platforms: linux/amd64,linux/arm64
                     push: true
                     tags: ${{ env.IMAGE_NAME }}:8.4-fpm-alpine
                     cache-from: type=gha
@@ -50,6 +54,7 @@ jobs:
                     context: .
                     file: Dockerfile.base
                     target: dev
+                    platforms: linux/amd64,linux/arm64
                     push: true
                     tags: ${{ env.IMAGE_NAME }}-dev:8.4-fpm-alpine
                     cache-from: type=gha
@@ -63,6 +68,7 @@ jobs:
                     context: .
                     file: Dockerfile.frankenphp
                     target: base
+                    platforms: linux/amd64,linux/arm64
                     push: true
                     tags: ${{ env.IMAGE_NAME }}:8.5-frankenphp-trixie
                     cache-from: type=gha
@@ -76,6 +82,7 @@ jobs:
                     context: .
                     file: Dockerfile.frankenphp
                     target: dev
+                    platforms: linux/amd64,linux/arm64
                     push: true
                     tags: ${{ env.IMAGE_NAME }}-dev:8.5-frankenphp-trixie
                     cache-from: type=gha
