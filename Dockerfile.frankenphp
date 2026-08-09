@@ -1,7 +1,12 @@
 # ============================================
-# Stage: base - Essentials (Debian Trixie / glibc)
+# Shared cleanup snippet applied after extension builds
 # ============================================
-FROM dunglas/frankenphp:php8.5-trixie AS base
+# Purges the C/C++ toolchain without removing gcc-*-base / libgcc-s1.
+
+# ============================================
+# Stage: build - Extensions + runtime deps (toolchain still present)
+# ============================================
+FROM dunglas/frankenphp:php8.5-trixie AS build
 
 WORKDIR /var/www/html
 
@@ -23,27 +28,89 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/sbin/gosu /usr/local/bin/su-exec
 
-RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
-
 RUN groupadd -g 1000 user-group \
     && useradd -u 1000 -g user-group -m -d /home/user -s /bin/bash user
 
-# FrankenPHP/Caddy: bind :80 as non-root + writable state dirs
-RUN setcap 'cap_net_bind_service=+ep' /usr/local/bin/frankenphp \
+# ============================================
+# Stage: build-runtime - Drop toolchain for production base
+# ============================================
+FROM build AS build-runtime
+
+RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+    && arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+         amd64) gnu_triple=x86-64-linux-gnu ;; \
+         arm64) gnu_triple=aarch64-linux-gnu ;; \
+         *) gnu_triple="$arch-linux-gnu" ;; \
+       esac \
+    && apt-get update \
+    && apt-get purge -y --auto-remove \
+        gcc \
+        g++ \
+        gcc-14 \
+        g++-14 \
+        "gcc-14-${gnu_triple}" \
+        "g++-14-${gnu_triple}" \
+        "gcc-${gnu_triple}" \
+        "g++-${gnu_triple}" \
+        cpp \
+        cpp-14 \
+        "cpp-14-${gnu_triple}" \
+        "cpp-${gnu_triple}" \
+        binutils \
+        "binutils-${gnu_triple}" \
+        binutils-common \
+        re2c \
+        libc6-dev \
+        linux-libc-dev \
+        libgcc-14-dev \
+        libstdc++-14-dev \
+        dpkg-dev \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/* \
+        /usr/src/php.tar.xz \
+        /usr/src/php.tar.xz.asc \
+        /usr/include/php \
+        /usr/local/include/php \
+        /tmp/* \
+        /var/tmp/* \
+    && rm -f \
+        /usr/local/bin/php-cgi \
+        /usr/local/bin/phpdbg \
+        /usr/local/bin/phpize \
+        /usr/local/bin/php-config \
+        /usr/local/bin/install-php-extensions \
     && mkdir -p /data/caddy /config/caddy \
-    && chown -R user:user-group /data /config
+    && chown -R user:user-group /data /config \
+    && setcap 'cap_net_bind_service=+ep' /usr/local/bin/frankenphp
 
 # ============================================
-# Stage: dev - Development and CI tools
+# Stage: base - Flattened production runtime
 # ============================================
-FROM base AS dev
+FROM scratch AS base
 
-ENV CHROME_BIN=/usr/bin/chromium
-ENV CHROMEDRIVER_PATH=/usr/bin/chromedriver
-ENV PANTHER_NO_SANDBOX=1
-ENV PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox"
-ENV XDG_CONFIG_HOME=/tmp/.chromium
-ENV XDG_CACHE_HOME=/tmp/.chromium
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PHP_INI_DIR=/usr/local/etc/php \
+    PHP_VERSION=8.5.9 \
+    XDG_CONFIG_HOME=/config \
+    XDG_DATA_HOME=/data \
+    GODEBUG=cgocheck=0
+
+COPY --from=build-runtime / /
+
+WORKDIR /var/www/html
+
+# ============================================
+# Stage: build-dev - Chromium / Composer / xdebug on build (has toolchain)
+# ============================================
+FROM build AS build-dev
+
+ENV CHROME_BIN=/usr/bin/chromium \
+    CHROMEDRIVER_PATH=/usr/bin/chromedriver \
+    PANTHER_NO_SANDBOX=1 \
+    PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox" \
+    XDG_CONFIG_HOME=/tmp/.chromium \
+    XDG_CACHE_HOME=/tmp/.chromium
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
@@ -58,4 +125,70 @@ RUN mkdir -p /tmp/.chromium && chown -R user:user-group /tmp/.chromium
 
 RUN install-php-extensions xdebug
 
-RUN mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini"
+RUN mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini" \
+    && arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+         amd64) gnu_triple=x86-64-linux-gnu ;; \
+         arm64) gnu_triple=aarch64-linux-gnu ;; \
+         *) gnu_triple="$arch-linux-gnu" ;; \
+       esac \
+    && apt-get update \
+    && apt-get purge -y --auto-remove \
+        gcc \
+        g++ \
+        gcc-14 \
+        g++-14 \
+        "gcc-14-${gnu_triple}" \
+        "g++-14-${gnu_triple}" \
+        "gcc-${gnu_triple}" \
+        "g++-${gnu_triple}" \
+        cpp \
+        cpp-14 \
+        "cpp-14-${gnu_triple}" \
+        "cpp-${gnu_triple}" \
+        binutils \
+        "binutils-${gnu_triple}" \
+        binutils-common \
+        re2c \
+        libc6-dev \
+        linux-libc-dev \
+        libgcc-14-dev \
+        libstdc++-14-dev \
+        dpkg-dev \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/* \
+        /usr/src/php.tar.xz \
+        /usr/src/php.tar.xz.asc \
+        /usr/include/php \
+        /usr/local/include/php \
+        /tmp/* \
+        /var/tmp/* \
+    && rm -f \
+        /usr/local/bin/php-cgi \
+        /usr/local/bin/phpdbg \
+        /usr/local/bin/phpize \
+        /usr/local/bin/php-config \
+    && mkdir -p /data/caddy /config/caddy /tmp/.chromium \
+    && chown -R user:user-group /data /config /tmp/.chromium \
+    && setcap 'cap_net_bind_service=+ep' /usr/local/bin/frankenphp
+
+# ============================================
+# Stage: dev - Flattened development / CI runtime
+# ============================================
+FROM scratch AS dev
+
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PHP_INI_DIR=/usr/local/etc/php \
+    PHP_VERSION=8.5.9 \
+    XDG_CONFIG_HOME=/tmp/.chromium \
+    XDG_DATA_HOME=/data \
+    XDG_CACHE_HOME=/tmp/.chromium \
+    GODEBUG=cgocheck=0 \
+    CHROME_BIN=/usr/bin/chromium \
+    CHROMEDRIVER_PATH=/usr/bin/chromedriver \
+    PANTHER_NO_SANDBOX=1 \
+    PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox"
+
+COPY --from=build-dev / /
+
+WORKDIR /var/www/html
