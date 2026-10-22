@@ -6,6 +6,16 @@ on:
             - develop
             - main
     workflow_dispatch:
+        inputs:
+            targets:
+                description: 'Which images to build (frankenphp = what we use)'
+                required: true
+                default: 'frankenphp'
+                type: choice
+                options:
+                    - frankenphp
+                    - alpine
+                    - all
 
 env:
     IMAGE_NAME: ghcr.io/proycer/php-base
@@ -35,6 +45,7 @@ jobs:
                 uses: docker/setup-buildx-action@v3
 
             -   name: Build and Push Base Image
+                if: ${{ inputs.targets == 'alpine' || inputs.targets == 'all' }}
                 uses: docker/build-push-action@v6
                 with:
                     context: .
@@ -49,6 +60,7 @@ jobs:
                     sbom: false
 
             -   name: Build and Push Dev Image
+                if: ${{ inputs.targets == 'alpine' || inputs.targets == 'all' }}
                 uses: docker/build-push-action@v6
                 with:
                     context: .
@@ -63,6 +75,7 @@ jobs:
                     sbom: false
 
             -   name: Build and Push FrankenPHP Base Image
+                if: ${{ github.event_name == 'push' || inputs.targets == 'frankenphp' || inputs.targets == 'all' || inputs.targets == '' }}
                 uses: docker/build-push-action@v6
                 with:
                     context: .
@@ -77,6 +90,7 @@ jobs:
                     sbom: false
 
             -   name: Build and Push FrankenPHP Dev Image
+                if: ${{ github.event_name == 'push' || inputs.targets == 'frankenphp' || inputs.targets == 'all' || inputs.targets == '' }}
                 uses: docker/build-push-action@v6
                 with:
                     context: .
@@ -89,4 +103,3 @@ jobs:
                     cache-to: type=gha,mode=max
                     provenance: false
                     sbom: false
-

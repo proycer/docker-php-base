@@ -91,7 +91,7 @@ FROM scratch AS base
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PHP_INI_DIR=/usr/local/etc/php \
-    PHP_VERSION=8.5.9 \
+    PHP_VERSION=8.5.12 \
     XDG_CONFIG_HOME=/config \
     XDG_DATA_HOME=/data \
     GODEBUG=cgocheck=0
@@ -123,7 +123,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN mkdir -p /tmp/.chromium && chown -R user:user-group /tmp/.chromium
 
-RUN install-php-extensions xdebug
+# Dev/CI extensions must live in the base: phpize/php-config are purged after flatten
+RUN install-php-extensions xdebug pcntl pcov
 
 RUN mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini" \
     && arch="$(dpkg --print-architecture)" \
@@ -179,7 +180,7 @@ FROM scratch AS dev
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PHP_INI_DIR=/usr/local/etc/php \
-    PHP_VERSION=8.5.9 \
+    PHP_VERSION=8.5.12 \
     XDG_CONFIG_HOME=/tmp/.chromium \
     XDG_DATA_HOME=/data \
     XDG_CACHE_HOME=/tmp/.chromium \
