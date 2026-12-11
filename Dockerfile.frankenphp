@@ -38,6 +38,7 @@ RUN install-php-extensions \
         bcmath \
         intl \
         pdo_pgsql \
+        redis \
         zip
 
 RUN groupadd -g 1000 user-group \
@@ -135,7 +136,7 @@ RUN set -eux; \
     err="$(php -r 'exit(0);' 3>&1 1>&2 2>&3)"; test -z "$err"; \
     err="$(php --version 3>&1 1>&2 2>&3)"; test -z "$err"; \
     modules="$(php -m)"; \
-    for ext in apcu bcmath intl pdo_pgsql zip "Zend OPcache"; do \
+    for ext in apcu bcmath intl pdo_pgsql redis zip "Zend OPcache"; do \
         grep -qx "$ext" <<< "$modules" || { echo "ERROR: Missing extension $ext" >&2; exit 1; }; \
     done; \
     test ! -e /usr/sbin/gosu; \
@@ -256,7 +257,7 @@ RUN set -eux; \
     err="$(php -r 'exit(0);' 3>&1 1>&2 2>&3)"; test -z "$err"; \
     err="$(php --version 3>&1 1>&2 2>&3)"; test -z "$err"; \
     modules="$(php -m)"; \
-    for ext in apcu bcmath intl pcntl pcov pdo_pgsql xdebug zip "Zend OPcache"; do \
+    for ext in apcu bcmath intl pcntl pcov pdo_pgsql redis xdebug zip "Zend OPcache"; do \
         grep -qx "$ext" <<< "$modules" || { echo "ERROR: Missing extension $ext" >&2; exit 1; }; \
     done; \
     composer --version; \
