@@ -1,0 +1,5 @@
+# Hadolint configuration — https://github.com/hadolint/hadolint
+ignored:
+  - DL3008 # pin apt-get versions (Debian security upgrades are intentionally unpinned)
+
+failure-threshold: warning

@@ -1,40 +1,58 @@
+# syntax=docker/dockerfile:1
+
+ARG FRANKENPHP_BASE_IMAGE=dunglas/frankenphp:php8.5-trixie
+ARG COMPOSER_VERSION=2
+ARG OS_PACKAGE_UPGRADE_TRIGGER=1
+
 # ============================================
-# Shared cleanup snippet applied after extension builds
+# Stage: composer - Official Composer binary
 # ============================================
-# Purges the C/C++ toolchain without removing gcc-*-base / libgcc-s1.
+FROM composer:${COMPOSER_VERSION} AS composer
 
 # ============================================
 # Stage: build - Extensions + runtime deps (toolchain still present)
 # ============================================
-FROM dunglas/frankenphp:php8.5-trixie AS build
+FROM ${FRANKENPHP_BASE_IMAGE} AS build
+
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+
+ARG OS_PACKAGE_UPGRADE_TRIGGER
 
 WORKDIR /var/www/html
 
-RUN install-php-extensions \
-    bcmath \
-    intl \
-    opcache \
-    pdo_pgsql \
-    zip \
-    apcu \
-    ;
+# OS_PACKAGE_UPGRADE_TRIGGER busts cache weekly so Debian security updates are applied.
+RUN : "${OS_PACKAGE_UPGRADE_TRIGGER}" \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
+        acl \
+        file \
+        gettext \
+        openssl \
+        tini \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    acl \
-    file \
-    gettext \
-    openssl \
-    gosu \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/sbin/gosu /usr/local/bin/su-exec
+# PHP 8.5 compiles OPcache into core; install only additional runtime extensions.
+RUN install-php-extensions \
+        apcu \
+        bcmath \
+        intl \
+        pdo_pgsql \
+        zip
 
 RUN groupadd -g 1000 user-group \
     && useradd -u 1000 -g user-group -m -d /home/user -s /bin/bash user
 
+COPY php/10-base.ini "$PHP_INI_DIR/conf.d/10-base.ini"
+COPY scripts/command-loop scripts/command-loop-w-cooldown /usr/local/bin/
+RUN chmod +x /usr/local/bin/command-loop /usr/local/bin/command-loop-w-cooldown
+
 # ============================================
-# Stage: build-runtime - Drop toolchain for production base
+# Stage: build-runtime - Drop toolchain for rootless production base
 # ============================================
 FROM build AS build-runtime
+
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 
 RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
     && arch="$(dpkg --print-architecture)" \
@@ -80,51 +98,74 @@ RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
         /usr/local/bin/phpize \
         /usr/local/bin/php-config \
         /usr/local/bin/install-php-extensions \
-    && mkdir -p /data/caddy /config/caddy \
-    && chown -R user:user-group /data /config \
-    && setcap 'cap_net_bind_service=+ep' /usr/local/bin/frankenphp
+    && setcap -r /usr/local/bin/frankenphp \
+    && mkdir -p /data/caddy /config/caddy /tmp/opcache /var/www/html \
+    && chown -R user:user-group /data /config /tmp/opcache /var/www/html \
+    && chmod 1777 /tmp /tmp/opcache /data/caddy /config/caddy
 
 # ============================================
-# Stage: base - Flattened production runtime
+# Stage: base - Flattened, rootless production runtime
 # ============================================
 FROM scratch AS base
 
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+
+LABEL org.opencontainers.image.source="https://github.com/proycer/docker-php-base" \
+      org.opencontainers.image.description="Rootless FrankenPHP 8.5 (Debian Trixie) production runtime base image"
+
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PHP_INI_DIR=/usr/local/etc/php \
-    PHP_VERSION=8.5.12 \
     XDG_CONFIG_HOME=/config \
     XDG_DATA_HOME=/data \
-    GODEBUG=cgocheck=0
+    GODEBUG=cgocheck=0 \
+    SERVER_NAME=:8080
 
+# Intentional flatten after purging C/C++ build toolchain to drop dead layer weight.
+# hadolint ignore=DL3067
 COPY --from=build-runtime / /
 
 WORKDIR /var/www/html
+USER 1000:1000
+EXPOSE 8080
+
+# Fail at build time if any runtime library, extension, or INI breaks under UID 1000.
+RUN set -eux; \
+    test "$(id -u)" = "1000"; \
+    out="$(php -r 'exit(0);')"; test -z "$out"; \
+    err="$(php -r 'exit(0);' 3>&1 1>&2 2>&3)"; test -z "$err"; \
+    err="$(php --version 3>&1 1>&2 2>&3)"; test -z "$err"; \
+    for ext in apcu bcmath intl pdo_pgsql zip "Zend OPcache"; do \
+        php -m | grep -qx "$ext" || { echo "ERROR: Missing extension $ext" >&2; exit 1; }; \
+    done; \
+    test ! -e /usr/sbin/gosu; \
+    test ! -e /usr/local/bin/composer; \
+    test -z "$(getcap /usr/local/bin/frankenphp)"; \
+    command -v tini; \
+    frankenphp version
 
 # ============================================
-# Stage: build-dev - Chromium / Composer / xdebug on build (has toolchain)
+# Stage: build-dev - Chromium / Composer / xdebug / pcov / pcntl
 # ============================================
 FROM build AS build-dev
 
-ENV CHROME_BIN=/usr/bin/chromium \
-    CHROMEDRIVER_PATH=/usr/bin/chromedriver \
-    PANTHER_NO_SANDBOX=1 \
-    PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox" \
-    XDG_CONFIG_HOME=/tmp/.chromium \
-    XDG_CACHE_HOME=/tmp/.chromium
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 
-COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    make \
-    chromium \
-    chromium-driver \
-    && rm -rf /var/lib/apt/lists/*
+        git \
+        gosu \
+        make \
+        chromium \
+        chromium-driver \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/sbin/gosu /usr/local/bin/su-exec
 
-RUN mkdir -p /tmp/.chromium && chown -R user:user-group /tmp/.chromium
-
-# Dev/CI extensions must live in the base: phpize/php-config are purged after flatten
+# Dev/CI extensions must be compiled before purging phpize/php-config.
 RUN install-php-extensions xdebug pcntl pcov
+
+COPY php/20-dev.ini "$PHP_INI_DIR/conf.d/20-dev.ini"
+COPY php/25-xdebug.ini "$PHP_INI_DIR/conf.d/25-xdebug.ini"
 
 RUN mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini" \
     && arch="$(dpkg --print-architecture)" \
@@ -169,27 +210,54 @@ RUN mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini" \
         /usr/local/bin/phpdbg \
         /usr/local/bin/phpize \
         /usr/local/bin/php-config \
-    && mkdir -p /data/caddy /config/caddy /tmp/.chromium \
-    && chown -R user:user-group /data /config /tmp/.chromium \
-    && setcap 'cap_net_bind_service=+ep' /usr/local/bin/frankenphp
+    && chmod 1777 /tmp \
+    && mkdir -p /data/caddy /config/caddy /tmp/.chromium /tmp/composer /tmp/opcache /var/www/html \
+    && chown -R user:user-group /data /config /tmp/.chromium /tmp/composer /tmp/opcache /var/www/html \
+    && chmod 1777 /tmp/composer
 
 # ============================================
 # Stage: dev - Flattened development / CI runtime
 # ============================================
+# Keeps default root user for GitHub Actions `container:` workspace compatibility;
+# local dev containers drop privileges to UID 1000 (`user`) via su-exec.
 FROM scratch AS dev
+
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+
+LABEL org.opencontainers.image.source="https://github.com/proycer/docker-php-base" \
+      org.opencontainers.image.description="FrankenPHP 8.5 (Debian Trixie) development and CI base image"
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PHP_INI_DIR=/usr/local/etc/php \
-    PHP_VERSION=8.5.12 \
     XDG_CONFIG_HOME=/tmp/.chromium \
     XDG_DATA_HOME=/data \
     XDG_CACHE_HOME=/tmp/.chromium \
+    COMPOSER_HOME=/tmp/composer \
     GODEBUG=cgocheck=0 \
+    SERVER_NAME=:8080 \
+    XDEBUG_MODE=off \
+    XDEBUG_CLIENT_HOST=host.docker.internal \
+    XDEBUG_CLIENT_PORT=9003 \
     CHROME_BIN=/usr/bin/chromium \
     CHROMEDRIVER_PATH=/usr/bin/chromedriver \
     PANTHER_NO_SANDBOX=1 \
     PANTHER_CHROME_ARGUMENTS="--disable-dev-shm-usage --no-sandbox"
 
+# Intentional flatten after purging C/C++ build toolchain to drop dead layer weight.
+# hadolint ignore=DL3067
 COPY --from=build-dev / /
 
 WORKDIR /var/www/html
+EXPOSE 8080
+
+RUN set -eux; \
+    out="$(php -r 'exit(0);')"; test -z "$out"; \
+    err="$(php -r 'exit(0);' 3>&1 1>&2 2>&3)"; test -z "$err"; \
+    err="$(php --version 3>&1 1>&2 2>&3)"; test -z "$err"; \
+    for ext in apcu bcmath intl pcntl pcov pdo_pgsql xdebug zip "Zend OPcache"; do \
+        php -m | grep -qx "$ext" || { echo "ERROR: Missing extension $ext" >&2; exit 1; }; \
+    done; \
+    composer --version; \
+    command -v tini; \
+    command -v su-exec; \
+    frankenphp version

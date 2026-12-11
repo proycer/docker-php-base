@@ -1,105 +1,227 @@
-name: Build Base Images
+name: Build, Test, and Scan Base Images
 
 on:
-    push:
-        branches:
-            - develop
-            - main
-    workflow_dispatch:
-        inputs:
-            targets:
-                description: 'Which images to build (frankenphp = what we use)'
-                required: true
-                default: 'frankenphp'
-                type: choice
-                options:
-                    - frankenphp
-                    - alpine
-                    - all
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # Weekly Monday rebuild to pick up Debian Trixie & upstream PHP security fixes.
+    - cron: '41 5 * * 1'
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
-    IMAGE_NAME: ghcr.io/proycer/php-base
+  REGISTRY: ghcr.io
+  IMAGE_BASE: ghcr.io/proycer/php-base
+  IMAGE_DEV: ghcr.io/proycer/php-base-dev
+  IMAGE_TAG: 8.5-frankenphp-trixie
 
 jobs:
-    build:
-        name: Build Base Images
-        runs-on: ubuntu-latest
-        permissions:
-            contents: read
-            packages: write
-        steps:
-            -   name: Checkout repository
-                uses: actions/checkout@v4
+  lint:
+    name: Lint Dockerfile & Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-            -   name: Log in to GitHub Container Registry
-                uses: docker/login-action@v3
-                with:
-                    registry: ghcr.io
-                    username: ${{ github.actor }}
-                    password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Hadolint
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
+        with:
+          dockerfile: Dockerfile.frankenphp
+          config: .config/hadolint.yaml
 
-            -   name: Set up QEMU
-                uses: docker/setup-qemu-action@v4
+      - name: Run ShellCheck on helper scripts
+        run: shellcheck scripts/command-loop scripts/command-loop-w-cooldown
 
-            -   name: Set up Docker Buildx
-                uses: docker/setup-buildx-action@v3
+  build:
+    name: Build & Scan (${{ matrix.target }} - ${{ matrix.platform }})
+    needs: lint
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: base
+            image: ghcr.io/proycer/php-base
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - target: base
+            image: ghcr.io/proycer/php-base
+            platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - target: dev
+            image: ghcr.io/proycer/php-base-dev
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - target: dev
+            image: ghcr.io/proycer/php-base-dev
+            platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-            -   name: Build and Push Base Image
-                if: ${{ inputs.targets == 'alpine' || inputs.targets == 'all' }}
-                uses: docker/build-push-action@v6
-                with:
-                    context: .
-                    file: Dockerfile.base
-                    target: base
-                    platforms: linux/amd64,linux/arm64
-                    push: true
-                    tags: ${{ env.IMAGE_NAME }}:8.4-fpm-alpine
-                    cache-from: type=gha
-                    cache-to: type=gha,mode=max
-                    provenance: false
-                    sbom: false
+      - name: Set weekly OS package upgrade trigger
+        run: echo "OS_PACKAGE_UPGRADE_TRIGGER=$(date -u +%G-W%V)" >> "$GITHUB_ENV"
 
-            -   name: Build and Push Dev Image
-                if: ${{ inputs.targets == 'alpine' || inputs.targets == 'all' }}
-                uses: docker/build-push-action@v6
-                with:
-                    context: .
-                    file: Dockerfile.base
-                    target: dev
-                    platforms: linux/amd64,linux/arm64
-                    push: true
-                    tags: ${{ env.IMAGE_NAME }}-dev:8.4-fpm-alpine
-                    cache-from: type=gha
-                    cache-to: type=gha,mode=max
-                    provenance: false
-                    sbom: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-            -   name: Build and Push FrankenPHP Base Image
-                if: ${{ github.event_name == 'push' || inputs.targets == 'frankenphp' || inputs.targets == 'all' || inputs.targets == '' }}
-                uses: docker/build-push-action@v6
-                with:
-                    context: .
-                    file: Dockerfile.frankenphp
-                    target: base
-                    platforms: linux/amd64,linux/arm64
-                    push: true
-                    tags: ${{ env.IMAGE_NAME }}:8.5-frankenphp-trixie
-                    cache-from: type=gha
-                    cache-to: type=gha,mode=max
-                    provenance: false
-                    sbom: false
+      - name: Build local image for testing & scanning
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.frankenphp
+          target: ${{ matrix.target }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: local-${{ matrix.target }}:test
+          build-args: |
+            OS_PACKAGE_UPGRADE_TRIGGER=${{ env.OS_PACKAGE_UPGRADE_TRIGGER }}
+          cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}-${{ matrix.arch }}
 
-            -   name: Build and Push FrankenPHP Dev Image
-                if: ${{ github.event_name == 'push' || inputs.targets == 'frankenphp' || inputs.targets == 'all' || inputs.targets == '' }}
-                uses: docker/build-push-action@v6
-                with:
-                    context: .
-                    file: Dockerfile.frankenphp
-                    target: dev
-                    platforms: linux/amd64,linux/arm64
-                    push: true
-                    tags: ${{ env.IMAGE_NAME }}-dev:8.5-frankenphp-trixie
-                    cache-from: type=gha
-                    cache-to: type=gha,mode=max
-                    provenance: false
-                    sbom: false
+      - name: Smoke test built image
+        run: |
+          if [ "${{ matrix.target }}" = "base" ]; then
+            docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+              --mount type=tmpfs,destination=/tmp,tmpfs-size=16777216 \
+              local-base:test sh -c '
+              set -eux
+              test "$(id -u)" = "1000"
+              test -z "$(php -r "exit(0);" 2>&1)"
+              php -i | grep -q "opcache.jit => disable"
+              php -i | grep -q "opcache.jit_buffer_size => 0"
+              frankenphp version
+            '
+          else
+            docker run --rm local-dev:test sh -c '
+              set -eux
+              test -z "$(php -r "exit(0);" 2>&1)"
+              php -r "exit(ini_get(\"xdebug.mode\") === \"off\" ? 0 : 1);"
+              composer --version
+              frankenphp version
+            '
+          fi
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: local-${{ matrix.target }}:test
+          format: sarif
+          output: trivy-${{ matrix.target }}-${{ matrix.arch }}.sarif
+          severity: CRITICAL,HIGH
+          scanners: vuln,secret
+          exit-code: '0'
+
+      - name: Upload Trivy SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && hashFiles(format('trivy-{0}-{1}.sarif', matrix.target, matrix.arch)) != ''
+        with:
+          sarif_file: trivy-${{ matrix.target }}-${{ matrix.arch }}.sarif
+          category: trivy-${{ matrix.target }}-${{ matrix.arch }}
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image by digest
+        if: github.event_name != 'pull_request'
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.frankenphp
+          target: ${{ matrix.target }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            OS_PACKAGE_UPGRADE_TRIGGER=${{ env.OS_PACKAGE_UPGRADE_TRIGGER }}
+          cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Export digest artifact
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: digests-${{ matrix.target }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Create Multi-Arch Manifests
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: base
+            image: ghcr.io/proycer/php-base
+          - target: dev
+            image: ghcr.io/proycer/php-base-dev
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: /tmp/digests
+          pattern: digests-${{ matrix.target }}-*
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Create and push manifest list
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create \
+            -t "${{ matrix.image }}:${{ env.IMAGE_TAG }}" \
+            $(printf '${{ matrix.image }}@sha256:%s ' *)
+          docker buildx imagetools inspect "${{ matrix.image }}:${{ env.IMAGE_TAG }}"

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Adapted from sherifabdlnaby/kubephp (MIT) and facile-it/terminable-loop-command.
+# Usage: command-loop-w-cooldown <seconds> <command> [args...]
+set -u
+
+if [ "$#" -lt 2 ]; then
+    echo "Usage: command-loop-w-cooldown <seconds> <command> [args...]" >&2
+    exit 2
+fi
+
+cooldown=$1
+shift
+
+echo "Starting command loop: '$*' (cooldown: ${cooldown}s)"
+
+CHILD=""
+SLEEP_PID=""
+
+_term() {
+    if [ -n "$SLEEP_PID" ]; then
+        kill -TERM "$SLEEP_PID" 2>/dev/null || true
+    fi
+    if [ -n "$CHILD" ]; then
+        kill -TERM "$CHILD" 2>/dev/null || true
+        wait "$CHILD"
+    fi
+    exit 0
+}
+
+trap _term TERM INT
+
+while true; do
+    "$@" &
+    CHILD=$!
+    wait "$CHILD"
+    STATUS=$?
+    CHILD=""
+    if [ "$STATUS" -ne 0 ]; then
+        echo "Command exited with status $STATUS, stopping loop." >&2
+        exit "$STATUS"
+    fi
+
+    sleep "$cooldown" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID"
+    SLEEP_PID=""
+done

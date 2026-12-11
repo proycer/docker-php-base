@@ -1,0 +1,31 @@
+#!/bin/sh
+# Adapted from sherifabdlnaby/kubephp (MIT) and facile-it/terminable-loop-command.
+# Runs a PHP CLI command in a restart loop while forwarding SIGTERM/SIGINT
+# gracefully to the child process so in-flight work finishes cleanly.
+set -u
+
+echo "Starting command loop: $*"
+
+CHILD=""
+
+_term() {
+    if [ -n "$CHILD" ]; then
+        kill -TERM "$CHILD" 2>/dev/null || true
+        wait "$CHILD"
+    fi
+    exit 0
+}
+
+trap _term TERM INT
+
+while true; do
+    "$@" &
+    CHILD=$!
+    wait "$CHILD"
+    STATUS=$?
+    CHILD=""
+    if [ "$STATUS" -ne 0 ]; then
+        echo "Command exited with status $STATUS, stopping loop." >&2
+        exit "$STATUS"
+    fi
+done
