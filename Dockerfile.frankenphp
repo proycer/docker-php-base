@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG FRANKENPHP_BASE_IMAGE=dunglas/frankenphp:php8.5-trixie
+ARG FRANKENPHP_TAG=php8.5-trixie
 ARG COMPOSER_VERSION=2
 ARG OS_PACKAGE_UPGRADE_TRIGGER=1
 
@@ -12,7 +12,7 @@ FROM composer:${COMPOSER_VERSION} AS composer
 # ============================================
 # Stage: build - Extensions + runtime deps (toolchain still present)
 # ============================================
-FROM ${FRANKENPHP_BASE_IMAGE} AS build
+FROM dunglas/frankenphp:${FRANKENPHP_TAG} AS build
 
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 
