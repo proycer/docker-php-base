@@ -63,6 +63,7 @@ RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
          *) gnu_triple="$arch-linux-gnu" ;; \
        esac \
     && apt-get update \
+    && apt-mark manual mailcap \
     && apt-get purge -y --auto-remove \
         gcc \
         g++ \
@@ -85,8 +86,39 @@ RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
         libgcc-14-dev \
         libstdc++-14-dev \
         dpkg-dev \
+        autoconf \
+        m4 \
+        perl \
+        libperl5.40 \
+        perl-modules-5.40 \
+        libdpkg-perl \
+        file \
+        libmagic1t64 \
+        libmagic-mgc \
+        gettext \
+        libasan8 \
+        libtsan2 \
+        libhwasan0 \
+        liblsan0 \
+        libubsan1 \
+        libgomp1 \
+        libitm1 \
+        libatomic1 \
+        libisl23 \
+        libmpc3 \
+        libmpfr6 \
+        libjansson4 \
+        libctf-nobfd0 \
+        libsframe1 \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* \
+        /var/cache/apt \
+        /usr/share/doc \
+        /usr/share/man \
+        /usr/share/info \
+        /usr/share/locale \
+        /usr/local/lib/php/doc \
+        /usr/local/lib/php/test \
         /usr/src/php.tar.xz \
         /usr/src/php.tar.xz.asc \
         /usr/include/php \
